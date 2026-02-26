@@ -2,7 +2,7 @@ import mido
 import sys
 
 # Hi-hat configuration
-CC_MULTIPLIER = 2.5
+CC_MULTIPLIER = 2
 CHICK_THRESHOLD = 120      # scaled CC value to trigger chick
 CHICK_REARM_THRESHOLD = 50 # scaled CC value to allow next chick (pedal must be released)
 HIHAT_OUTPUT_CHANNEL = 9   # All remapped hi-hat notes output to this channel
@@ -33,10 +33,13 @@ CHICK_OFF = mido.Message('note_off', note=CHICK_NOTE, velocity=0, channel=HIHAT_
 
 
 def pick_zone(original_cc, scaled_cc):
-    """Map CC to 8 zones. Tight requires original CC > 120, others use scaled CC."""
+    """Map CC to 8 zones. Zone 0 = tight (original CC > 120), zone 7 = fully open (scaled CC == 0), zones 1-6 spread evenly across scaled CC 1-127."""
     if original_cc > TIGHT_THRESHOLD:
         return 0
-    return 7 - min(scaled_cc // 17, 6)
+    if scaled_cc == 0:
+        return 7
+    # Zones 1-6 across scaled_cc 1-127 (~21 values each)
+    return 6 - min((scaled_cc - 1) // 21, 5)
 
 try:
     inport = mido.open_input('DDTi')
