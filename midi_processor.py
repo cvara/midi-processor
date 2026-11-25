@@ -13,13 +13,29 @@ TIGHT_THRESHOLD = 120      # original CC threshold for tight articulation
 CHICK_NOTE = 21    # Pedal chick - we'll generate our own, drop DDTi's
 SPLASH_NOTE = 23   # Pedal splash - pass through
 
-# EZdrummer note mapping (zone index → note number) - tuples are faster than lists
-EDGE_MAP = (62, 22, 64, 24, 25, 26, 60, 124)  # zone 0-7: tight → open 5
-TIP_MAP = (63, 61, 12, 13, 14, 15, 16, 17)    # zone 0-7: tight → open 5
+# All articulations (edge_note, tip_note) per zone, tight → fully open
+# Zone 7 (open 7) is kept here for reference but excluded from active zones
+ARTICULATIONS = (
+    (62,  63),  # zone 0 – tight
+    (22,  61),  # zone 1 – open 1
+    (64,  12),  # zone 2 – open 2
+    (24,  13),  # zone 3 – open 3
+    (25,  14),  # zone 4 – open 4
+    (26,  15),  # zone 5 – open 5
+    (60,  16),  # zone 6 – open 6
+    (124, 17),  # zone 7 – open 7 / fully open (inactive)
+)
 
-# Detection sets (all articulations from the EZdrummer table)
-ALL_EDGE_NOTES = frozenset({22, 62, 64, 24, 25, 26, 60, 124, 7})
-ALL_TIP_NOTES = frozenset({61, 63, 12, 13, 14, 15, 16, 17, 8})
+# Active articulations: drop zone 7 so remaining zones are wider and easier to trigger
+ACTIVE_ARTICULATIONS = ARTICULATIONS[:-1]
+
+# EZdrummer note mapping (zone index → note number) - tuples are faster than lists
+EDGE_MAP = tuple(a[0] for a in ACTIVE_ARTICULATIONS)  # zones 0-6: tight → open 6
+TIP_MAP  = tuple(a[1] for a in ACTIVE_ARTICULATIONS)  # zones 0-6: tight → open 6
+
+# Detection sets (all known articulations, including inactive zone 7)
+ALL_EDGE_NOTES = frozenset({a[0] for a in ARTICULATIONS} | {7})
+ALL_TIP_NOTES  = frozenset({a[1] for a in ARTICULATIONS} | {8})
 
 # State tracking
 current_cc_original = 0
@@ -33,13 +49,13 @@ CHICK_OFF = mido.Message('note_off', note=CHICK_NOTE, velocity=0, channel=HIHAT_
 
 
 def pick_zone(original_cc, scaled_cc):
-    """Map CC to 8 zones. Zone 0 = tight (original CC > 120), zone 7 = fully open (scaled CC == 0), zones 1-6 spread evenly across scaled CC 1-127."""
+    """Map CC to 7 zones. Zone 0 = tight (original CC > 120), zone 6 = fully open (scaled CC == 0), zones 1-5 spread evenly across scaled CC 1-127."""
     if original_cc > TIGHT_THRESHOLD:
         return 0
     if scaled_cc == 0:
-        return 7
-    # Zones 1-6 across scaled_cc 1-127 (~21 values each)
-    return 6 - min((scaled_cc - 1) // 21, 5)
+        return 6
+    # Zones 1-5 across scaled_cc 1-127 (~25 values each)
+    return 5 - min((scaled_cc - 1) // 25, 4)
 
 try:
     inport = mido.open_input('DDTi')

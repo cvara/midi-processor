@@ -62,7 +62,7 @@ All tuneable parameters are at the top of `midi_processor.py`:
 
 | Variable                | Default | Description                                      |
 | ----------------------- | ------- | ------------------------------------------------ |
-| `CC_MULTIPLIER`         | `2.5`   | Scales raw CC4 pedal value                       |
+| `CC_MULTIPLIER`         | `2`     | Scales raw CC4 pedal value                       |
 | `CHICK_THRESHOLD`       | `120`   | Scaled CC value that triggers a pedal chick      |
 | `CHICK_REARM_THRESHOLD` | `50`    | Scaled CC value below which chick can re-trigger |
 | `HIHAT_OUTPUT_CHANNEL`  | `9`     | MIDI channel for all hi-hat output               |
@@ -71,4 +71,4 @@ All tuneable parameters are at the top of `midi_processor.py`:
 
 ## Note mapping
 
-Hi-hat notes are mapped to one of 8 open/close zones depending on pedal position. Zones 0 (tightest) through 7 (most open) each correspond to a distinct EZdrummer note for both edge and tip articulations.
+Hi-hat notes are mapped to one of 7 open/close zones depending on pedal position. Zones 0 (tight) through 6 (fully open) each correspond to a distinct EZdrummer note for both edge and tip articulations. The eighth EZdrummer articulation (open 7, edge 124 / tip 17) is still recognized on input, but it is not an output zone, so the remaining zones are wider.
