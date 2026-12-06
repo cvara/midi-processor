@@ -1,8 +1,11 @@
 """Port wiring stays the same: DDTi in, IAC Driver Bus 1 out, no hardware required."""
 
+import logging
+
 import mido
 import pytest
 
+import midi_processor
 from midi_processor import MidiProcessor, main, run_loop
 
 
@@ -12,6 +15,10 @@ def cc(value, channel=0):
 
 def note_on(note, velocity=100, channel=0):
     return mido.Message('note_on', channel=channel, note=note, velocity=velocity)
+
+
+def note_off(note, velocity=0, channel=0):
+    return mido.Message('note_off', channel=channel, note=note, velocity=velocity)
 
 
 class FakeIn:
@@ -84,7 +91,7 @@ def test_main_opens_ddti_and_iac_bus(monkeypatch):
         return FakeOut()
 
     _patch_ports(monkeypatch, open_input, open_output)
-    main()
+    main([])
     assert opened == [('in', 'DDTi'), ('out', 'IAC Driver Bus 1')]
 
 
@@ -102,7 +109,7 @@ def test_main_falls_back_to_the_default_input(monkeypatch):
         return FakeOut()
 
     _patch_ports(monkeypatch, open_input, open_output)
-    main()
+    main([])
     assert opened == ['DDTi', None, 'IAC Driver Bus 1']
 
 
@@ -117,7 +124,7 @@ def test_main_exits_when_no_input_is_available(monkeypatch):
 
     _patch_ports(monkeypatch, open_input, open_output)
     with pytest.raises(SystemExit) as exc:
-        main()
+        main([])
     assert exc.value.code == 1
 
 
@@ -132,6 +139,75 @@ def test_main_closes_input_and_exits_when_output_fails(monkeypatch):
 
     _patch_ports(monkeypatch, open_input, open_output)
     with pytest.raises(SystemExit) as exc:
-        main()
+        main([])
     assert exc.value.code == 1
     assert incoming.closed
+
+
+def _run_main(monkeypatch, messages, argv, env=None):
+    monkeypatch.delenv('KICK_DOUBLE_HIT_FILTER', raising=False)
+    if env:
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+    # Freeze time so a double kick in one loop is unambiguously inside the window.
+    monkeypatch.setattr(midi_processor.time, 'monotonic', lambda: 0.0)
+    incoming = FakeIn(messages)
+    outgoing = FakeOut()
+
+    def open_input(name=None, **kwargs):
+        return incoming
+
+    def open_output(name=None, **kwargs):
+        return outgoing
+
+    _patch_ports(monkeypatch, open_input, open_output)
+    main(argv)
+    return outgoing.sent
+
+
+def _double_kick():
+    return [
+        note_on(36, 100, channel=9),
+        note_off(36, 0, channel=9),
+        note_on(36, 40, channel=9),
+        note_off(36, 0, channel=9),
+    ]
+
+
+def test_main_drops_a_quiet_double_kick_by_default(monkeypatch):
+    hit, hit_off, bounce, bounce_off = _double_kick()
+    sent = _run_main(monkeypatch, [hit, hit_off, bounce, bounce_off], [])
+    assert sent == [hit, hit_off]
+
+
+def test_main_no_kick_filter_forwards_the_double(monkeypatch):
+    messages = _double_kick()
+    sent = _run_main(monkeypatch, messages, ['--no-kick-filter'])
+    assert sent == messages
+
+
+def test_main_env_disables_the_filter_and_cli_can_turn_it_back_on(monkeypatch):
+    messages = _double_kick()
+    disabled = _run_main(
+        monkeypatch, messages, [], env={'KICK_DOUBLE_HIT_FILTER': '0'},
+    )
+    assert disabled == messages
+    hit, hit_off, bounce, bounce_off = _double_kick()
+    forced = _run_main(
+        monkeypatch,
+        [hit, hit_off, bounce, bounce_off],
+        ['--kick-filter'],
+        env={'KICK_DOUBLE_HIT_FILTER': '0'},
+    )
+    assert forced == [hit, hit_off]
+
+
+def test_debug_flag_configures_logging(monkeypatch):
+    captured = {}
+
+    def basicConfig(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(midi_processor.logging, 'basicConfig', basicConfig)
+    _run_main(monkeypatch, [], ['--debug'])
+    assert captured['level'] == logging.DEBUG

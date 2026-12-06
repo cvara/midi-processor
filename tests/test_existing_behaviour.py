@@ -393,10 +393,10 @@ class TestPassThrough:
     def test_non_hihat_notes_keep_note_channel_and_velocity(self, proc, note):
         on = note_on(note, 91, channel=9, time=1)
         off = note_off(note, 0, channel=9, time=2)
-        assert proc.process(on) == [on]
-        assert proc.process(on)[0] is on
-        assert proc.process(off) == [off]
-        assert proc.process(off)[0] is off
+        forwarded_on = proc.process(on)
+        forwarded_off = proc.process(off)
+        assert forwarded_on == [on] and forwarded_on[0] is on
+        assert forwarded_off == [off] and forwarded_off[0] is off
 
     def test_other_message_types_pass_through(self, proc):
         messages = [

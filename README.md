@@ -5,6 +5,7 @@ A real-time MIDI processor that does the following:
 - Reads from a DDTi input device
 - Remaps hi-hat notes to EZdrummer zones based on pedal position (CC4)
 - generates pedal chick events
+- optionally drops a quiet second kick caused by beater bounce
 - forwards everything through an IAC Driver virtual MIDI port
 
 ## Requirements
@@ -32,7 +33,7 @@ source venv/bin/activate
 ### 3. Install dependencies
 
 ```bash
-pip install mido python-rtmidi
+pip install -r requirements.txt
 ```
 
 ### 4. Enable the IAC Driver
@@ -68,7 +69,71 @@ All tuneable parameters are at the top of `midi_processor.py`:
 | `HIHAT_OUTPUT_CHANNEL`  | `9`     | MIDI channel for all hi-hat output               |
 | `HIHAT_CC`              | `4`     | CC number for foot pedal                         |
 | `TIGHT_THRESHOLD`       | `120`   | Raw CC threshold for tight articulation (zone 0) |
+| `KICK_DOUBLE_HIT_FILTER_ENABLED` | `True` | Drop quiet kick bounces. `False` turns the filter off |
+| `KICK_NOTES`            | `{36}`  | Kick note numbers. 36 is GM bass drum; see below |
+| `KICK_DOUBLE_HIT_WINDOW_MS` | `200` | How long after an accepted kick a quieter hit counts as a bounce |
+| `KICK_BOUNCE_VELOCITY_PERCENT` | `55` | Drop a kick in that window at or below this percent of the accepted hit |
+
+## Kick double-hit filter
+
+A mesh kick with a physical beater can bounce back into the head. That second hit often lands more than 127 ms later, which is the longest mask the DDTi itself can set, so it reaches this processor as another kick.
+
+On each kick note-on the processor looks at the last kick it **accepted** (the same note and channel) and decides immediately:
+
+- within `KICK_DOUBLE_HIT_WINDOW_MS` (200 ms), and
+- velocity at or below `KICK_BOUNCE_VELOCITY_PERCENT` (55%) of that hit
+
+→ the note-on is dropped, and so is the note-off that belongs to it. A real second stroke (outside the window, or louder than 55%) is forwarded and becomes the new reference. A dropped bounce leaves the previous accepted hit in place. The decision uses only that hit's time and velocity, so the note is forwarded or discarded as soon as it arrives.
+
+`KICK_NOTES` defaults to `{36}` (GM Bass Drum 1, the usual EZdrummer kick). Nothing else in this project names the kick note. DDTi factory presets send the kick as **note 35**; if your module still does, set:
+
+```python
+KICK_NOTES = frozenset({36, 35})
+```
+
+### Turn the filter off
+
+Any one of these is enough:
+
+```bash
+python midi_processor.py --no-kick-filter
+```
+
+```bash
+KICK_DOUBLE_HIT_FILTER=0 python midi_processor.py
+```
+
+```python
+KICK_DOUBLE_HIT_FILTER_ENABLED = False
+```
+
+`KICK_DOUBLE_HIT_FILTER` accepts `0/false/no/off` and `1/true/yes/on`. `--kick-filter` forces it back on when the environment variable has turned it off.
+
+### Tune it
+
+Run with debug logging and play a few bounces, then a real double:
+
+```bash
+python midi_processor.py --debug
+```
+
+Each dropped hit is logged with its note, channel, velocity, the previous accepted velocity, and how many milliseconds separated them.
+
+- Bounces still get through: raise `KICK_DOUBLE_HIT_WINDOW_MS` (250 is the top of the useful range) or `KICK_BOUNCE_VELOCITY_PERCENT`.
+- Real doubles are disappearing: lower one of those. A normal double is about as loud as the first hit, so it is above 55% and is kept.
+
+Restart the script after editing the constants.
 
 ## Note mapping
 
 Hi-hat notes are mapped to one of 7 open/close zones depending on pedal position. Zones 0 (tight) through 6 (fully open) each correspond to a distinct EZdrummer note for both edge and tip articulations. The eighth EZdrummer articulation (open 7, edge 124 / tip 17) is still recognized on input, but it is not an output zone, so the remaining zones are wider.
+
+## Tests
+
+The tests cover the hi-hat zones, chick, pass-through, and the kick filter. They do not need the DDTi or the IAC Driver.
+
+```bash
+source venv/bin/activate
+pip install -r requirements.txt
+python -m pytest
+```
