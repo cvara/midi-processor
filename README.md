@@ -70,9 +70,9 @@ All tuneable parameters are at the top of `midi_processor.py`:
 | `HIHAT_CC`              | `4`     | CC number for foot pedal                         |
 | `TIGHT_THRESHOLD`       | `120`   | Raw CC threshold for tight articulation (zone 0) |
 | `KICK_DOUBLE_HIT_FILTER_ENABLED` | `True` | Drop quiet kick bounces. `False` turns the filter off |
-| `KICK_NOTES`            | `{36}`  | Kick note numbers. 36 is GM bass drum; see below |
-| `KICK_DOUBLE_HIT_WINDOW_MS` | `200` | How long after an accepted kick a quieter hit counts as a bounce |
-| `KICK_BOUNCE_VELOCITY_PERCENT` | `55` | Drop a kick in that window at or below this percent of the accepted hit |
+| `KICK_NOTES`            | `{35, 36}` | Kick note numbers. 35 is the DDTi factory kick; 36 is GM bass drum |
+| `KICK_DOUBLE_HIT_WINDOW_MS` | `1000` | How long after an accepted kick a quieter hit counts as a bounce |
+| `KICK_BOUNCE_VELOCITY_PERCENT` | `80` | Drop a kick in that window at or below this percent of the accepted hit |
 
 ## Kick double-hit filter
 
@@ -80,16 +80,12 @@ A mesh kick with a physical beater can bounce back into the head. That second hi
 
 On each kick note-on the processor looks at the last kick it **accepted** (the same note and channel) and decides immediately:
 
-- within `KICK_DOUBLE_HIT_WINDOW_MS` (200 ms), and
-- velocity at or below `KICK_BOUNCE_VELOCITY_PERCENT` (55%) of that hit
+- within `KICK_DOUBLE_HIT_WINDOW_MS` (1000 ms), and
+- velocity at or below `KICK_BOUNCE_VELOCITY_PERCENT` (80%) of that hit
 
-→ the note-on is dropped, and so is the note-off that belongs to it. A real second stroke (outside the window, or louder than 55%) is forwarded and becomes the new reference. A dropped bounce leaves the previous accepted hit in place. The decision uses only that hit's time and velocity, so the note is forwarded or discarded as soon as it arrives.
+→ the note-on is dropped, and so is the note-off that belongs to it. A real second stroke (outside the window, or louder than 80%) is forwarded and becomes the new reference. A dropped bounce leaves the previous accepted hit in place. The decision uses only that hit's time and velocity, so the note is forwarded or discarded as soon as it arrives.
 
-`KICK_NOTES` defaults to `{36}` (GM Bass Drum 1, the usual EZdrummer kick). Nothing else in this project names the kick note. DDTi factory presets send the kick as **note 35**; if your module still does, set:
-
-```python
-KICK_NOTES = frozenset({36, 35})
-```
+`KICK_NOTES` defaults to `{35, 36}`. **35** is the DDTi factory kick. MIDI Monitor shows it as **B0** when middle C is C3 (the app's usual setting), on channel 10. **36** is GM Bass Drum 1. Each note is filtered on its own; a bounce on 35 does not affect a hit on 36.
 
 ### Turn the filter off
 
@@ -119,8 +115,8 @@ python midi_processor.py --debug
 
 Each dropped hit is logged with its note, channel, velocity, the previous accepted velocity, and how many milliseconds separated them.
 
-- Bounces still get through: raise `KICK_DOUBLE_HIT_WINDOW_MS` (250 is the top of the useful range) or `KICK_BOUNCE_VELOCITY_PERCENT`.
-- Real doubles are disappearing: lower one of those. A normal double is about as loud as the first hit, so it is above 55% and is kept.
+- Bounces still get through: raise `KICK_DOUBLE_HIT_WINDOW_MS` or `KICK_BOUNCE_VELOCITY_PERCENT`. A captured DDTi bounce was velocity 31 about 150 ms after velocity 44 (roughly 70%), which is why the percent default is 80.
+- Real doubles are disappearing: lower one of those. A normal double is about as loud as the first hit, so it stays above 80% and is kept. A softer real kick inside the 1000 ms window is dropped too.
 
 Restart the script after editing the constants.
 

@@ -25,12 +25,12 @@ TIGHT_THRESHOLD = 120      # original CC threshold for tight articulation
 # made when the note-on arrives, so notes are never delayed. The note-off that
 # pairs with a dropped note-on is dropped too.
 # This file does not otherwise name a kick note. 36 is GM Bass Drum 1 (what
-# EZdrummer plays as the main kick). DDTi factory presets send the kick as 35;
-# add that note to KICK_NOTES if the module still uses it.
+# EZdrummer plays as the main kick). DDTi factory presets send the kick as 35.
+# MIDI Monitor shows that note as B0 when middle C is C3.
 KICK_DOUBLE_HIT_FILTER_ENABLED = True
-KICK_NOTES = frozenset({36})
-KICK_DOUBLE_HIT_WINDOW_MS = 200          # longer than the DDTi's 127 ms mask
-KICK_BOUNCE_VELOCITY_PERCENT = 55        # drop at or below 55% of the accepted hit
+KICK_NOTES = frozenset({35, 36})
+KICK_DOUBLE_HIT_WINDOW_MS = 240          # longer than the DDTi's 127 ms mask
+KICK_BOUNCE_VELOCITY_PERCENT = 80        # drop at or below this percent of the accepted hit
 
 _KICK_FILTER_FALSE = frozenset({'0', 'false', 'no', 'off'})
 _KICK_FILTER_TRUE = frozenset({'1', 'true', 'yes', 'on'})

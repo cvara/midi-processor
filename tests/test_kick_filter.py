@@ -63,9 +63,9 @@ def proc(clock):
 
 def test_filter_defaults():
     assert KICK_DOUBLE_HIT_FILTER_ENABLED is True
-    assert KICK_NOTES == frozenset({36})
-    assert KICK_DOUBLE_HIT_WINDOW_MS == 200
-    assert KICK_BOUNCE_VELOCITY_PERCENT == 55
+    assert KICK_NOTES == frozenset({35, 36})
+    assert KICK_DOUBLE_HIT_WINDOW_MS == 1000
+    assert KICK_BOUNCE_VELOCITY_PERCENT == 80
 
 
 def test_default_clock_is_monotonic_and_filter_starts_enabled():
@@ -102,31 +102,33 @@ class TestBounceDecision:
 
     def test_exact_window_and_velocity_boundaries(self, proc, clock):
         assert proc.process(note_on(36, 100))[0].velocity == 100
-        clock.advance(0.2)  # exactly 200 ms
-        assert proc.process(note_on(36, 55)) == []  # exactly 55% of 100
-        clock.advance(0.001)  # 201 ms from the accepted hit
-        kept = note_on(36, 40)
+        clock.advance(KICK_DOUBLE_HIT_WINDOW_MS / 1000.0)
+        # Exactly the percent of velocity 100.
+        assert proc.process(note_on(36, KICK_BOUNCE_VELOCITY_PERCENT)) == []
+        clock.advance(0.001)  # one millisecond past the window
+        kept = note_on(36, 1)
         assert proc.process(kept) == [kept]
 
     def test_one_step_outside_each_boundary_is_kept(self, clock):
         at_velocity = MidiProcessor(clock=clock)
         at_velocity.process(note_on(36, 100))
         clock.advance(0.1)
-        louder_than_ratio = note_on(36, 56)
+        louder_than_ratio = note_on(36, KICK_BOUNCE_VELOCITY_PERCENT + 1)
         assert at_velocity.process(louder_than_ratio) == [louder_than_ratio]
 
         past_window = MidiProcessor(clock=FakeClock())
         past_window.process(note_on(36, 100))
-        past_window.clock.advance(0.201)
+        past_window.clock.advance(KICK_DOUBLE_HIT_WINDOW_MS / 1000.0 + 0.001)
         quiet = note_on(36, 40)
         assert past_window.process(quiet) == [quiet]
 
     def test_full_velocity_kick_uses_integer_percent(self, proc, clock):
-        # 127 * 55% = 69.85, so 69 is dropped and 70 is kept.
+        # Greatest velocity v where v * 100 <= 127 * percent.
+        limit = 127 * KICK_BOUNCE_VELOCITY_PERCENT // 100
         proc.process(note_on(36, 127))
         clock.advance(0.05)
-        assert proc.process(note_on(36, 69)) == []
-        kept = note_on(36, 70)
+        assert proc.process(note_on(36, limit)) == []
+        kept = note_on(36, limit + 1)
         assert proc.process(kept) == [kept]
 
     def test_a_real_double_is_kept_and_becomes_the_reference(self, proc, clock):
@@ -151,7 +153,7 @@ class TestBounceDecision:
         same = note_on(36, 100)
         assert proc.process(same) == [same]
         clock.advance(0.05)
-        almost = note_on(36, 80)  # 80% of the new reference
+        almost = note_on(36, KICK_BOUNCE_VELOCITY_PERCENT + 1)
         assert proc.process(almost) == [almost]
 
     def test_dropped_bounce_does_not_reset_the_reference(self, proc, clock):
@@ -159,11 +161,12 @@ class TestBounceDecision:
         bounce = note_on(36, 40, channel=9)
         later = note_on(36, 20, channel=9)
         assert proc.process(hit) == [hit]
-        clock.advance(0.18)
+        clock.advance(min(0.18, KICK_DOUBLE_HIT_WINDOW_MS / 1000.0))
         assert proc.process(bounce) == []
-        clock.advance(0.18)  # 360 ms after the hit, 180 ms after the bounce
-        # Judged against the bounce (vel 40), vel 20 would be inside the window
-        # and under 55%. Judged against the accepted hit, it is outside 200 ms.
+        # One full window after the bounce: still inside that window, so vel 20
+        # would be dropped if the bounce had become the reference. Measured from
+        # the accepted hit it is past the window, so it is kept.
+        clock.advance(KICK_DOUBLE_HIT_WINDOW_MS / 1000.0)
         assert proc.process(later) == [later]
 
     def test_several_bounces_stay_tied_to_the_accepted_hit(self, proc, clock):
@@ -180,11 +183,11 @@ class TestBounceDecision:
 
     def test_quiet_hit_outside_the_window_is_a_new_reference(self, proc, clock):
         proc.process(note_on(36, 40))
-        clock.advance(0.5)
+        clock.advance(KICK_DOUBLE_HIT_WINDOW_MS / 1000.0 + 0.05)
         second = note_on(36, 20)
         assert proc.process(second) == [second]
         clock.advance(0.1)
-        assert proc.process(note_on(36, 10)) == []  # 10 <= 55% of 20
+        assert proc.process(note_on(36, 10)) == []
 
 
 class TestNoteOffPairing:
@@ -236,7 +239,7 @@ class TestScope:
     def test_other_notes_are_not_filtered(self, proc, clock):
         proc.process(note_on(36, 120))
         clock.advance(0.05)
-        for note in (35, 38, 42, 48):
+        for note in (38, 42, 46, 48):
             msg = note_on(note, 10, channel=9)
             assert proc.process(msg) == [msg]
 
@@ -250,12 +253,20 @@ class TestScope:
         assert proc.process(other_channel) == [other_channel]
         assert proc.process(note_on(36, 15, channel=9)) == []
 
-    def test_factory_kick_note_is_left_alone_unless_configured(self, proc, clock):
-        assert 35 not in KICK_NOTES
-        proc.process(note_on(35, 100))
-        clock.advance(0.05)
-        bounce = note_on(35, 10)
-        assert proc.process(bounce) == [bounce]
+    def test_ddti_factory_kick_matches_the_midi_monitor_trace(self, proc, clock):
+        # MIDI Monitor, middle C as C3: channel 10, note B0 is note 35.
+        # 13:50:18.109 Note On 10 B0 44, Note Off immediately
+        # 13:50:18.259 Note On 10 B0 31, Note Off immediately
+        # 31 is about 70% of 44, 150 ms later.
+        hit = note_on(35, 44, channel=9)
+        hit_off = note_off(35, 0, channel=9)
+        bounce = note_on(35, 31, channel=9)
+        bounce_off = note_off(35, 0, channel=9)
+        assert proc.process(hit) == [hit]
+        assert proc.process(hit_off) == [hit_off]
+        clock.advance(0.150)
+        assert proc.process(bounce) == []
+        assert proc.process(bounce_off) == []
 
     def test_configured_note_is_filtered(self, clock, monkeypatch):
         monkeypatch.setattr(midi_processor, 'KICK_NOTES', frozenset({35, 40}))
@@ -350,8 +361,8 @@ class TestLogging:
         assert proc.process(note_on(36, 40, channel=9)) == []
         assert 'dropped kick note=36 ch=9 vel=40 prev_vel=100 dt_ms=150.0' in caplog.text
         caplog.clear()
-        clock.advance(1.0)
-        proc.process(note_on(36, 90, channel=9))
+        clock.advance(KICK_DOUBLE_HIT_WINDOW_MS / 1000.0)
+        proc.process(note_on(36, 10, channel=9))
         assert caplog.text == ''
 
 
