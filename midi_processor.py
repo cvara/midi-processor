@@ -37,12 +37,6 @@ TIP_MAP  = tuple(a[1] for a in ACTIVE_ARTICULATIONS)  # zones 0-6: tight → ope
 ALL_EDGE_NOTES = frozenset({a[0] for a in ARTICULATIONS} | {7})
 ALL_TIP_NOTES  = frozenset({a[1] for a in ARTICULATIONS} | {8})
 
-# State tracking
-current_cc_original = 0
-current_cc_scaled = 0
-chick_active = False
-active_note_map = {}  # (note, channel) → remapped_note
-
 # Pre-create chick messages (immutable, can be reused)
 CHICK_ON = mido.Message('note_on', note=CHICK_NOTE, velocity=127, channel=HIHAT_OUTPUT_CHANNEL)
 CHICK_OFF = mido.Message('note_off', note=CHICK_NOTE, velocity=0, channel=HIHAT_OUTPUT_CHANNEL)
@@ -57,92 +51,156 @@ def pick_zone(original_cc, scaled_cc):
     # Zones 1-5 across scaled_cc 1-127 (~25 values each)
     return 5 - min((scaled_cc - 1) // 25, 4)
 
-try:
-    inport = mido.open_input('DDTi')
-except OSError:
-    try:
-        inport = mido.open_input()
-    except Exception:
-        sys.exit(1)
 
-try:
-    outport = mido.open_output('IAC Driver Bus 1')
-except OSError:
-    inport.close()
-    sys.exit(1)
+class MidiProcessor:
+    """Pure MIDI processing, separate from port I/O.
 
-try:
-    for msg in inport:
+    Pedal state starts fully open (CC 0) and chick is disarmed, matching the
+    previous module-level defaults. Each instance keeps its own state.
+    """
+
+    def __init__(self):
+        self.current_cc_original = 0
+        self.current_cc_scaled = 0
+        self.chick_active = False
+        self.active_note_map = {}  # (note, channel) → remapped_note
+
+    def process(self, msg):
+        """Return MIDI messages to forward, in send order.
+
+        An empty list means the input was dropped. Messages that pass through
+        unchanged are the same objects that arrived. Nothing is buffered:
+        the result is decided from this message and the current state.
+        """
         msg_type = msg.type
 
         # Handle CC4 on any channel
         if msg_type == 'control_change' and msg.control == HIHAT_CC:
-            current_cc_original = msg.value
+            self.current_cc_original = msg.value
             scaled = int(min(msg.value * CC_MULTIPLIER, 127))
-            current_cc_scaled = scaled
+            self.current_cc_scaled = scaled
 
             # Forward scaled CC
-            outport.send(mido.Message('control_change', control=HIHAT_CC, value=scaled, channel=HIHAT_OUTPUT_CHANNEL))
+            out = [mido.Message(
+                'control_change',
+                control=HIHAT_CC,
+                value=scaled,
+                channel=HIHAT_OUTPUT_CHANNEL,
+            )]
 
             # Generate chick note when crossing threshold
-            if scaled >= CHICK_THRESHOLD and not chick_active:
-                outport.send(CHICK_ON)
-                outport.send(CHICK_OFF)
-                chick_active = True
+            if scaled >= CHICK_THRESHOLD and not self.chick_active:
+                out.append(CHICK_ON)
+                out.append(CHICK_OFF)
+                self.chick_active = True
             elif scaled < CHICK_REARM_THRESHOLD:
-                chick_active = False
+                self.chick_active = False
+
+            return out
 
         # Handle hi-hat note_on remapping (any channel)
-        elif msg_type == 'note_on':
+        if msg_type == 'note_on':
             note = msg.note
             channel = msg.channel
 
             # Filter chick notes from DDTi
             if note == CHICK_NOTE:
-                continue  # Drop it
+                return []
 
             # Splash note - remap to output channel
             if note == SPLASH_NOTE:
-                outport.send(mido.Message('note_on', note=note, velocity=msg.velocity, channel=HIHAT_OUTPUT_CHANNEL))
+                return [mido.Message(
+                    'note_on',
+                    note=note,
+                    velocity=msg.velocity,
+                    channel=HIHAT_OUTPUT_CHANNEL,
+                )]
+
             # Edge notes - remap based on current CC zone
-            elif note in ALL_EDGE_NOTES:
-                zone = pick_zone(current_cc_original, current_cc_scaled)
+            if note in ALL_EDGE_NOTES:
+                zone = pick_zone(self.current_cc_original, self.current_cc_scaled)
                 new_note = EDGE_MAP[zone]
-                active_note_map[(note, channel)] = new_note
-                outport.send(mido.Message('note_on', note=new_note, velocity=msg.velocity, channel=HIHAT_OUTPUT_CHANNEL))
+                self.active_note_map[(note, channel)] = new_note
+                return [mido.Message(
+                    'note_on',
+                    note=new_note,
+                    velocity=msg.velocity,
+                    channel=HIHAT_OUTPUT_CHANNEL,
+                )]
+
             # Tip notes - remap based on current CC zone
-            elif note in ALL_TIP_NOTES:
-                zone = pick_zone(current_cc_original, current_cc_scaled)
+            if note in ALL_TIP_NOTES:
+                zone = pick_zone(self.current_cc_original, self.current_cc_scaled)
                 new_note = TIP_MAP[zone]
-                active_note_map[(note, channel)] = new_note
-                outport.send(mido.Message('note_on', note=new_note, velocity=msg.velocity, channel=HIHAT_OUTPUT_CHANNEL))
-            else:
-                # Non-hihat note - pass through unchanged
-                outport.send(msg)
+                self.active_note_map[(note, channel)] = new_note
+                return [mido.Message(
+                    'note_on',
+                    note=new_note,
+                    velocity=msg.velocity,
+                    channel=HIHAT_OUTPUT_CHANNEL,
+                )]
+
+            # Non-hihat note - pass through unchanged
+            return [msg]
 
         # Handle note_off with remapping (any channel)
-        elif msg_type == 'note_off':
+        if msg_type == 'note_off':
             note = msg.note
             channel = msg.channel
 
             # Filter chick note_offs from DDTi
             if note == CHICK_NOTE:
-                continue
+                return []
 
-            key = (note, channel)
-            remapped_note = active_note_map.pop(key, None)
-
+            remapped_note = self.active_note_map.pop((note, channel), None)
             if remapped_note is not None:
-                outport.send(mido.Message('note_off', note=remapped_note, velocity=msg.velocity, channel=HIHAT_OUTPUT_CHANNEL))
-            else:
-                outport.send(msg)
+                return [mido.Message(
+                    'note_off',
+                    note=remapped_note,
+                    velocity=msg.velocity,
+                    channel=HIHAT_OUTPUT_CHANNEL,
+                )]
 
-        else:
-            # Pass everything else through unchanged
-            outport.send(msg)
+            return [msg]
 
-except KeyboardInterrupt:
-    pass
-finally:
-    inport.close()
-    outport.close()
+        # Pass everything else through unchanged
+        return [msg]
+
+
+def open_ports():
+    try:
+        inport = mido.open_input('DDTi')
+    except OSError:
+        try:
+            inport = mido.open_input()
+        except Exception:
+            sys.exit(1)
+
+    try:
+        outport = mido.open_output('IAC Driver Bus 1')
+    except OSError:
+        inport.close()
+        sys.exit(1)
+
+    return inport, outport
+
+
+def run_loop(processor, inport, outport):
+    try:
+        for msg in inport:
+            for out_msg in processor.process(msg):
+                outport.send(out_msg)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        inport.close()
+        outport.close()
+
+
+def main():
+    inport, outport = open_ports()
+    run_loop(MidiProcessor(), inport, outport)
+
+
+if __name__ == '__main__':
+    main()
