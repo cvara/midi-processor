@@ -29,8 +29,8 @@ TIGHT_THRESHOLD = 120      # original CC threshold for tight articulation
 # MIDI Monitor shows that note as B0 when middle C is C3.
 KICK_DOUBLE_HIT_FILTER_ENABLED = True
 KICK_NOTES = frozenset({35, 36})
-KICK_DOUBLE_HIT_WINDOW_MS = 240          # longer than the DDTi's 127 ms mask
-KICK_BOUNCE_VELOCITY_PERCENT = 80        # drop at or below this percent of the accepted hit
+KICK_DOUBLE_HIT_WINDOW_MS = 200          # longer than the DDTi's 127 ms mask
+KICK_BOUNCE_VELOCITY_PERCENT = 65        # drop at or below this percent of the accepted hit
 
 # Snare double-hit (mesh retrigger) filter.
 # Same decision as the kick filter: drop a snare note-on that arrives within
