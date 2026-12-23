@@ -32,8 +32,28 @@ KICK_NOTES = frozenset({35, 36})
 KICK_DOUBLE_HIT_WINDOW_MS = 240          # longer than the DDTi's 127 ms mask
 KICK_BOUNCE_VELOCITY_PERCENT = 80        # drop at or below this percent of the accepted hit
 
-_KICK_FILTER_FALSE = frozenset({'0', 'false', 'no', 'off'})
-_KICK_FILTER_TRUE = frozenset({'1', 'true', 'yes', 'on'})
+# Snare double-hit (mesh retrigger) filter.
+# Same decision as the kick filter: drop a snare note-on that arrives within
+# the window after the last *accepted* snare on the same note and channel,
+# when its velocity is at or below SNARE_DOUBLE_HIT_VELOCITY_PERCENT of that
+# hit. A dropped retrigger does not become the new reference. The decision
+# uses only that hit's time and velocity, so notes are never delayed. The
+# note-off that pairs with a dropped note-on is dropped too.
+# 38 is GM Acoustic Snare. MIDI Monitor shows it as D1 when middle C is C3.
+# A captured hard hit on this kit sent 61, then 54 seventeen milliseconds
+# later (about 88.5%). The kick filter's 80% cutoff would keep that second
+# hit, so the snare default is 100%: drop a repeat that is as loud as the
+# accepted hit or quieter. A louder second hit inside the window is kept.
+# Raise the percent above 100 to also drop a slightly louder retrigger.
+# 30 ms is long enough for the 17 ms capture and short enough that ordinary
+# snare strokes and rolls stay outside the window.
+SNARE_DOUBLE_HIT_FILTER_ENABLED = True
+SNARE_NOTES = frozenset({38})
+SNARE_DOUBLE_HIT_WINDOW_MS = 30
+SNARE_DOUBLE_HIT_VELOCITY_PERCENT = 100  # drop at or below this percent of the accepted hit
+
+_FILTER_FALSE = frozenset({'0', 'false', 'no', 'off'})
+_FILTER_TRUE = frozenset({'1', 'true', 'yes', 'on'})
 
 # Special notes
 CHICK_NOTE = 21    # Pedal chick - we'll generate our own, drop DDTi's
@@ -86,10 +106,11 @@ class MidiProcessor:
 
     ``clock`` returns seconds from a monotonic source (time.monotonic by
     default) and exists so tests can step time. It is only read for kick
-    note-ons while the bounce filter is enabled.
+    note-ons while the bounce filter is enabled, and for snare note-ons
+    while the snare double-hit filter is enabled.
     """
 
-    def __init__(self, clock=None, kick_filter_enabled=None):
+    def __init__(self, clock=None, kick_filter_enabled=None, snare_filter_enabled=None):
         self.current_cc_original = 0
         self.current_cc_scaled = 0
         self.chick_active = False
@@ -98,10 +119,15 @@ class MidiProcessor:
         if kick_filter_enabled is None:
             kick_filter_enabled = KICK_DOUBLE_HIT_FILTER_ENABLED
         self.kick_filter_enabled = kick_filter_enabled
-        # (note, channel) → (seconds, velocity) of the last kick we forwarded
+        if snare_filter_enabled is None:
+            snare_filter_enabled = SNARE_DOUBLE_HIT_FILTER_ENABLED
+        self.snare_filter_enabled = snare_filter_enabled
+        # (note, channel) → (seconds, velocity) of the last hit we forwarded
         self._last_accepted_kick = {}
+        self._last_accepted_snare = {}
         # (note, channel) → deque of booleans; True forwards that note's note-off
         self._pending_kick_offs = {}
+        self._pending_snare_offs = {}
 
     def process(self, msg):
         """Return MIDI messages to forward, in send order.
@@ -178,9 +204,26 @@ class MidiProcessor:
                     channel=HIHAT_OUTPUT_CHANNEL,
                 )]
 
-            # Kick bounce filter, then any other note unchanged
+            # Kick bounce filter, then snare retrigger filter, then any other note
             if self.kick_filter_enabled and note in KICK_NOTES:
-                return self._filter_kick_note_on(msg)
+                return self._filter_double_hit_note_on(
+                    msg,
+                    self._last_accepted_kick,
+                    self._pending_kick_offs,
+                    KICK_DOUBLE_HIT_WINDOW_MS,
+                    KICK_BOUNCE_VELOCITY_PERCENT,
+                    'kick',
+                )
+
+            if self.snare_filter_enabled and note in SNARE_NOTES:
+                return self._filter_double_hit_note_on(
+                    msg,
+                    self._last_accepted_snare,
+                    self._pending_snare_offs,
+                    SNARE_DOUBLE_HIT_WINDOW_MS,
+                    SNARE_DOUBLE_HIT_VELOCITY_PERCENT,
+                    'snare',
+                )
 
             return [msg]
 
@@ -203,63 +246,87 @@ class MidiProcessor:
                 )]
 
             if self.kick_filter_enabled and note in KICK_NOTES:
-                return self._filter_kick_note_off(msg)
+                return self._filter_double_hit_note_off(msg, self._pending_kick_offs)
+
+            if self.snare_filter_enabled and note in SNARE_NOTES:
+                return self._filter_double_hit_note_off(msg, self._pending_snare_offs)
 
             return [msg]
 
         # Pass everything else through unchanged
         return [msg]
 
-    def _filter_kick_note_on(self, msg):
+    def _filter_double_hit_note_on(
+        self, msg, last_accepted, pending_offs, window_ms, velocity_percent, label,
+    ):
         # DDTi sends note-off as its own message (velocity 0). A note-on with
         # velocity 0 is the same event in the MIDI spec, so pair it here
         # instead of treating it as a new hit.
         if msg.velocity == 0:
-            return self._filter_kick_note_off(msg)
+            return self._filter_double_hit_note_off(msg, pending_offs)
 
         now = self.clock()
         note = msg.note
         channel = msg.channel
         velocity = msg.velocity
         key = (note, channel)
-        last = self._last_accepted_kick.get(key)
+        last = last_accepted.get(key)
 
         if last is not None:
             last_time, last_velocity = last
             dt_ms = (now - last_time) * 1000.0
             if (
-                dt_ms <= KICK_DOUBLE_HIT_WINDOW_MS
-                and velocity * 100 <= last_velocity * KICK_BOUNCE_VELOCITY_PERCENT
+                dt_ms <= window_ms
+                and velocity * 100 <= last_velocity * velocity_percent
             ):
-                self._push_kick_note_off(key, forward=False)
+                self._push_pending_note_off(pending_offs, key, forward=False)
                 logger.debug(
-                    'dropped kick note=%s ch=%s vel=%s prev_vel=%s dt_ms=%.1f',
-                    note, channel, velocity, last_velocity, dt_ms,
+                    'dropped %s note=%s ch=%s vel=%s prev_vel=%s dt_ms=%.1f',
+                    label, note, channel, velocity, last_velocity, dt_ms,
                 )
                 return []
 
-        self._last_accepted_kick[key] = (now, velocity)
-        self._push_kick_note_off(key, forward=True)
+        last_accepted[key] = (now, velocity)
+        self._push_pending_note_off(pending_offs, key, forward=True)
         return [msg]
 
-    def _filter_kick_note_off(self, msg):
+    def _filter_double_hit_note_off(self, msg, pending_offs):
         key = (msg.note, msg.channel)
-        queue = self._pending_kick_offs.get(key)
+        queue = pending_offs.get(key)
         if not queue:
             return [msg]
         forward = queue.popleft()
         if not queue:
-            del self._pending_kick_offs[key]
+            del pending_offs[key]
         if forward:
             return [msg]
         return []
 
-    def _push_kick_note_off(self, key, forward):
-        queue = self._pending_kick_offs.get(key)
+    def _push_pending_note_off(self, pending_offs, key, forward):
+        queue = pending_offs.get(key)
         if queue is None:
             queue = deque()
-            self._pending_kick_offs[key] = queue
+            pending_offs[key] = queue
         queue.append(forward)
+
+
+def _resolve_filter_enabled(env_name, default, environ=None):
+    """Constant by default. The named environment variable overrides it when set.
+
+    Accepted values are 0/false/no/off and 1/true/yes/on. Anything else leaves
+    the constant in place.
+    """
+    if environ is None:
+        environ = os.environ
+    raw = environ.get(env_name)
+    if raw is None or raw.strip() == '':
+        return default
+    value = raw.strip().lower()
+    if value in _FILTER_FALSE:
+        return False
+    if value in _FILTER_TRUE:
+        return True
+    return default
 
 
 def resolve_kick_filter_enabled(environ=None):
@@ -268,38 +335,52 @@ def resolve_kick_filter_enabled(environ=None):
     Accepted values are 0/false/no/off and 1/true/yes/on. Anything else leaves
     the constant in place.
     """
-    if environ is None:
-        environ = os.environ
-    raw = environ.get('KICK_DOUBLE_HIT_FILTER')
-    if raw is None or raw.strip() == '':
-        return KICK_DOUBLE_HIT_FILTER_ENABLED
-    value = raw.strip().lower()
-    if value in _KICK_FILTER_FALSE:
-        return False
-    if value in _KICK_FILTER_TRUE:
-        return True
-    return KICK_DOUBLE_HIT_FILTER_ENABLED
+    return _resolve_filter_enabled(
+        'KICK_DOUBLE_HIT_FILTER', KICK_DOUBLE_HIT_FILTER_ENABLED, environ,
+    )
+
+
+def resolve_snare_filter_enabled(environ=None):
+    """Constant by default. SNARE_DOUBLE_HIT_FILTER overrides it when set.
+
+    Accepted values are 0/false/no/off and 1/true/yes/on. Anything else leaves
+    the constant in place.
+    """
+    return _resolve_filter_enabled(
+        'SNARE_DOUBLE_HIT_FILTER', SNARE_DOUBLE_HIT_FILTER_ENABLED, environ,
+    )
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description='Real-time MIDI processor for a DDTi trigger module.',
     )
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument(
+    kick_group = parser.add_mutually_exclusive_group()
+    kick_group.add_argument(
         '--kick-filter',
         action='store_true',
         help='Enable the kick double-hit filter (overrides KICK_DOUBLE_HIT_FILTER=0)',
     )
-    group.add_argument(
+    kick_group.add_argument(
         '--no-kick-filter',
         action='store_true',
         help='Disable the kick double-hit filter',
     )
+    snare_group = parser.add_mutually_exclusive_group()
+    snare_group.add_argument(
+        '--snare-filter',
+        action='store_true',
+        help='Enable the snare double-hit filter (overrides SNARE_DOUBLE_HIT_FILTER=0)',
+    )
+    snare_group.add_argument(
+        '--no-snare-filter',
+        action='store_true',
+        help='Disable the snare double-hit filter',
+    )
     parser.add_argument(
         '--debug',
         action='store_true',
-        help='Log dropped kick hits at debug level',
+        help='Log dropped kick and snare hits at debug level',
     )
     return parser.parse_args(argv)
 
@@ -310,6 +391,14 @@ def kick_filter_enabled_for_cli(args, environ=None):
     if args.kick_filter:
         return True
     return resolve_kick_filter_enabled(environ=environ)
+
+
+def snare_filter_enabled_for_cli(args, environ=None):
+    if args.no_snare_filter:
+        return False
+    if args.snare_filter:
+        return True
+    return resolve_snare_filter_enabled(environ=environ)
 
 
 def open_ports():
@@ -351,6 +440,7 @@ def main(argv=None):
         )
     processor = MidiProcessor(
         kick_filter_enabled=kick_filter_enabled_for_cli(args),
+        snare_filter_enabled=snare_filter_enabled_for_cli(args),
     )
     inport, outport = open_ports()
     run_loop(processor, inport, outport)

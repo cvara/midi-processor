@@ -64,7 +64,7 @@ def proc(clock):
 def test_filter_defaults():
     assert KICK_DOUBLE_HIT_FILTER_ENABLED is True
     assert KICK_NOTES == frozenset({35, 36})
-    assert KICK_DOUBLE_HIT_WINDOW_MS == 1000
+    assert KICK_DOUBLE_HIT_WINDOW_MS == 240
     assert KICK_BOUNCE_VELOCITY_PERCENT == 80
 
 
@@ -331,9 +331,9 @@ class TestScope:
 
         proc = MidiProcessor(clock=clock)
         proc.process(cc(10))
-        proc.process(note_on(38, 10))
         proc.process(note_off(36))
         proc.process(note_on(36, 0))
+        proc.process(note_on(42, 10))
         assert reads == []
         proc.process(note_on(36, 100))
         assert reads == [1]
