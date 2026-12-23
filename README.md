@@ -6,6 +6,7 @@ A real-time MIDI processor that does the following:
 - Remaps hi-hat notes to EZdrummer zones based on pedal position (CC4)
 - generates pedal chick events
 - optionally drops a quiet second kick caused by beater bounce
+- optionally drops a snare retrigger that lands a few tens of milliseconds after a hard hit
 - forwards everything through an IAC Driver virtual MIDI port
 
 ## Requirements
@@ -71,8 +72,12 @@ All tuneable parameters are at the top of `midi_processor.py`:
 | `TIGHT_THRESHOLD`       | `120`   | Raw CC threshold for tight articulation (zone 0) |
 | `KICK_DOUBLE_HIT_FILTER_ENABLED` | `True` | Drop quiet kick bounces. `False` turns the filter off |
 | `KICK_NOTES`            | `{35, 36}` | Kick note numbers. 35 is the DDTi factory kick; 36 is GM bass drum |
-| `KICK_DOUBLE_HIT_WINDOW_MS` | `1000` | How long after an accepted kick a quieter hit counts as a bounce |
+| `KICK_DOUBLE_HIT_WINDOW_MS` | `240` | How long after an accepted kick a quieter hit counts as a bounce |
 | `KICK_BOUNCE_VELOCITY_PERCENT` | `80` | Drop a kick in that window at or below this percent of the accepted hit |
+| `SNARE_DOUBLE_HIT_FILTER_ENABLED` | `True` | Drop a snare retrigger. `False` turns the filter off |
+| `SNARE_NOTES`            | `{38}` | Snare note numbers. 38 is GM Acoustic Snare (MIDI Monitor **D1**) |
+| `SNARE_DOUBLE_HIT_WINDOW_MS` | `30` | How long after an accepted snare a same-or-quieter hit counts as a retrigger |
+| `SNARE_DOUBLE_HIT_VELOCITY_PERCENT` | `100` | Drop a snare in that window at or below this percent of the accepted hit |
 
 ## Kick double-hit filter
 
@@ -80,7 +85,7 @@ A mesh kick with a physical beater can bounce back into the head. That second hi
 
 On each kick note-on the processor looks at the last kick it **accepted** (the same note and channel) and decides immediately:
 
-- within `KICK_DOUBLE_HIT_WINDOW_MS` (1000 ms), and
+- within `KICK_DOUBLE_HIT_WINDOW_MS` (240 ms), and
 - velocity at or below `KICK_BOUNCE_VELOCITY_PERCENT` (80%) of that hit
 
 → the note-on is dropped, and so is the note-off that belongs to it. A real second stroke (outside the window, or louder than 80%) is forwarded and becomes the new reference. A dropped bounce leaves the previous accepted hit in place. The decision uses only that hit's time and velocity, so the note is forwarded or discarded as soon as it arrives.
@@ -116,7 +121,53 @@ python midi_processor.py --debug
 Each dropped hit is logged with its note, channel, velocity, the previous accepted velocity, and how many milliseconds separated them.
 
 - Bounces still get through: raise `KICK_DOUBLE_HIT_WINDOW_MS` or `KICK_BOUNCE_VELOCITY_PERCENT`. A captured DDTi bounce was velocity 31 about 150 ms after velocity 44 (roughly 70%), which is why the percent default is 80.
-- Real doubles are disappearing: lower one of those. A normal double is about as loud as the first hit, so it stays above 80% and is kept. A softer real kick inside the 1000 ms window is dropped too.
+- Real doubles are disappearing: lower one of those. A normal double is about as loud as the first hit, so it stays above 80% and is kept. A softer real kick inside the 240 ms window is dropped too.
+
+Restart the script after editing the constants.
+
+## Snare double-hit filter
+
+A mesh snare can retrigger on a hard hit even with the DDTi Retrigger mask at 127 and X-Talk raised. The false second hit is a different shape from a kick bounce: it arrives only about 17 ms later, and its velocity stays close to the first hit. One capture was velocity **54** after velocity **61** (about 88.5%). The kick filter's 80% cutoff would keep that second note.
+
+On each snare note-on the processor looks at the last snare it **accepted** (the same note and channel) and decides immediately:
+
+- within `SNARE_DOUBLE_HIT_WINDOW_MS` (30 ms), and
+- velocity at or below `SNARE_DOUBLE_HIT_VELOCITY_PERCENT` (100%) of that hit
+
+→ the note-on is dropped, and so is the note-off that belongs to it. 100% means a repeat that is as loud as the accepted hit, or quieter, is dropped. That catches 61 → 54 and an equal-velocity retrigger. A louder second hit inside the window is kept. Raise the percent above 100 if a slightly louder retrigger still gets through. 30 ms is long enough for the 17 ms capture and short enough that ordinary snare strokes and rolls stay outside the window. A dropped retrigger leaves the previous accepted hit in place. The decision uses only that hit's time and velocity, so the note is forwarded or discarded as soon as it arrives.
+
+`SNARE_NOTES` defaults to `{38}`. **38** is GM Acoustic Snare. MIDI Monitor shows it as **D1** when middle C is C3, on channel 10. Each note is filtered on its own. The kick filter and the snare filter are independent: turning one off leaves the other running.
+
+### Turn the snare filter off
+
+Any one of these is enough:
+
+```bash
+python midi_processor.py --no-snare-filter
+```
+
+```bash
+SNARE_DOUBLE_HIT_FILTER=0 python midi_processor.py
+```
+
+```python
+SNARE_DOUBLE_HIT_FILTER_ENABLED = False
+```
+
+`SNARE_DOUBLE_HIT_FILTER` accepts `0/false/no/off` and `1/true/yes/on`. `--snare-filter` forces it back on when the environment variable has turned it off. `--no-kick-filter` and `--no-snare-filter` can be combined.
+
+### Tune the snare filter
+
+Run with debug logging and play a few hard hits, then a real double:
+
+```bash
+python midi_processor.py --debug
+```
+
+Each dropped snare is logged with its note, channel, velocity, the previous accepted velocity, and how many milliseconds separated them.
+
+- Retriggers still get through: raise `SNARE_DOUBLE_HIT_WINDOW_MS` toward 40, or raise `SNARE_DOUBLE_HIT_VELOCITY_PERCENT` above 100 if the second hit is louder than the first.
+- Real strokes are disappearing: lower the window toward 20 ms, or lower the percent. A normal second stroke is later than 30 ms, so it is kept.
 
 Restart the script after editing the constants.
 
@@ -126,7 +177,7 @@ Hi-hat notes are mapped to one of 7 open/close zones depending on pedal position
 
 ## Tests
 
-The tests cover the hi-hat zones, chick, pass-through, and the kick filter. They do not need the DDTi or the IAC Driver.
+The tests cover the hi-hat zones, chick, pass-through, the kick filter, and the snare filter. They do not need the DDTi or the IAC Driver.
 
 ```bash
 source venv/bin/activate

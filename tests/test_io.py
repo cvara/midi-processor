@@ -146,6 +146,7 @@ def test_main_closes_input_and_exits_when_output_fails(monkeypatch):
 
 def _run_main(monkeypatch, messages, argv, env=None):
     monkeypatch.delenv('KICK_DOUBLE_HIT_FILTER', raising=False)
+    monkeypatch.delenv('SNARE_DOUBLE_HIT_FILTER', raising=False)
     if env:
         for key, value in env.items():
             monkeypatch.setenv(key, value)
@@ -171,6 +172,15 @@ def _double_kick():
         note_off(36, 0, channel=9),
         note_on(36, 40, channel=9),
         note_off(36, 0, channel=9),
+    ]
+
+
+def _double_snare():
+    return [
+        note_on(38, 61, channel=9),
+        note_off(38, 0, channel=9),
+        note_on(38, 54, channel=9),
+        note_off(38, 0, channel=9),
     ]
 
 
@@ -200,6 +210,47 @@ def test_main_env_disables_the_filter_and_cli_can_turn_it_back_on(monkeypatch):
         env={'KICK_DOUBLE_HIT_FILTER': '0'},
     )
     assert forced == [hit, hit_off]
+
+
+def test_main_drops_the_captured_snare_retrigger_by_default(monkeypatch):
+    hit, hit_off, retrigger, retrigger_off = _double_snare()
+    sent = _run_main(monkeypatch, [hit, hit_off, retrigger, retrigger_off], [])
+    assert sent == [hit, hit_off]
+
+
+def test_main_no_snare_filter_forwards_the_double(monkeypatch):
+    messages = _double_snare()
+    sent = _run_main(monkeypatch, messages, ['--no-snare-filter'])
+    assert sent == messages
+
+
+def test_main_snare_env_disables_the_filter_and_cli_can_turn_it_back_on(monkeypatch):
+    messages = _double_snare()
+    disabled = _run_main(
+        monkeypatch, messages, [], env={'SNARE_DOUBLE_HIT_FILTER': '0'},
+    )
+    assert disabled == messages
+    hit, hit_off, retrigger, retrigger_off = _double_snare()
+    forced = _run_main(
+        monkeypatch,
+        [hit, hit_off, retrigger, retrigger_off],
+        ['--snare-filter'],
+        env={'SNARE_DOUBLE_HIT_FILTER': '0'},
+    )
+    assert forced == [hit, hit_off]
+
+
+def test_main_kick_and_snare_filters_are_independent(monkeypatch):
+    kick = _double_kick()
+    snare = _double_snare()
+    snare_off = _run_main(
+        monkeypatch, kick + snare, ['--no-snare-filter'],
+    )
+    assert snare_off == [kick[0], kick[1], *snare]
+    kick_off = _run_main(
+        monkeypatch, kick + snare, ['--no-kick-filter'],
+    )
+    assert kick_off == [*kick, snare[0], snare[1]]
 
 
 def test_debug_flag_configures_logging(monkeypatch):
